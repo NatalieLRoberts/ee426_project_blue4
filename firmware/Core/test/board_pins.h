@@ -16,9 +16,9 @@
  *  PB7    CN7-21   TFT_CS        Display chip select       GPIO_Output, initial High
  *  PA8    CN10-23  TFT_DC        Display command/data      GPIO_Output, initial Low
  *  PA9    CN10-21  TFT_RST       Display reset             GPIO_Output, initial High
- *  PC0    CN7-38   ENC_A         Encoder input A           GPIO_Input, pull-up
- *  PC1    CN7-36   ENC_B         Encoder input B           GPIO_Input, pull-up
- *  PC2    CN7-35   ENC_SW        Encoder switch            GPIO_Input, pull-up
+ *  PC0    CN7-38   POT_WIPER     B103 potentiometer wiper  ADC1_IN10 (A5 on Arduino header)
+ *  PC2    CN7-35   BTN_SEL       Optional external button  GPIO_Input, pull-up
+ *  PC13   (on board) B1          Blue USER button = select GPIO_Input (board default)
  *  PB8    CN10-3   BUZZER_CTRL   Buzzer driver control     TIM4_CH3 PWM (or GPIO_Output, Low)
  *  PB9    CN10-5   SD_CS         MicroSD chip select       GPIO_Output, initial High
  *  3.3 V  CN7-16   3V3           Peripheral supply
@@ -28,10 +28,10 @@
  *  Debug only (not on the headers by default): USART2 PA2/PA3 -> ST-LINK
  *  virtual COM port, SWD PA13/PA14.
  *
+ *  Potentiometer: outer pins to 3V3 (CN7-16) and GND, wiper to PC0.
+ *  Never 5 V: the ADC input is limited to 3.3 V. PC1 is now free.
+ *
  *  Notes:
- *  - PC0/PC1 have no timer channels, so the encoder is decoded in software
- *    from the 1 ms SysTick (see encoder.c). This also leaves EXTI line 0
- *    free for RF_GDO0 (PB0); PC0 and PB0 cannot both use EXTI0.
  *  - TFT SDA-O (its MISO) stays unconnected initially, per the pin plan.
  */
 #ifndef BOARD_PINS_H
@@ -77,18 +77,14 @@
 #define SD_CS_GPIO_Port        GPIOB
 #endif
 
-/* ---- Rotary encoder ------------------------------------------------------ */
-#ifndef ENC_A_Pin
-#define ENC_A_Pin              GPIO_PIN_0
-#define ENC_A_GPIO_Port        GPIOC
+/* ---- User input: potentiometer on PC0 is read through ADC1 (hadc1) ------- */
+#ifndef BTN_SEL_Pin
+#define BTN_SEL_Pin            GPIO_PIN_2       /* optional external button */
+#define BTN_SEL_GPIO_Port      GPIOC
 #endif
-#ifndef ENC_B_Pin
-#define ENC_B_Pin              GPIO_PIN_1
-#define ENC_B_GPIO_Port        GPIOC
-#endif
-#ifndef ENC_SW_Pin
-#define ENC_SW_Pin             GPIO_PIN_2
-#define ENC_SW_GPIO_Port       GPIOC
+#ifndef B1_Pin
+#define B1_Pin                 GPIO_PIN_13      /* blue USER button on the Nucleo */
+#define B1_GPIO_Port           GPIOC
 #endif
 
 /* ---- Buzzer (GPIO mode only; PWM mode uses TIM4_CH3 on the same pin) ----- */

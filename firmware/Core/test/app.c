@@ -1,15 +1,15 @@
 /**
  * @file    app.c
- * @brief   Application: menu driven by the rotary encoder, buzzer feedback,
+ * @brief   Application: menu driven by a potentiometer + select button, buzzer feedback,
  *          CC1101 live RSSI / band scan / frequency selection.
  *
  *          UI output currently goes to the ST-LINK virtual COM port
  *          (USART2, 115200). In Phase 3 replace the ui_* functions with
  *          TFT drawing; the state machine stays the same.
  *
- *          Controls:  rotate = move / change value
- *                     short press = select / confirm
- *                     long press  = back / cancel
+ *          Controls:  potentiometer = choose menu item / frequency
+ *                     short press (B1 or PC2 button) = select / confirm
+ *                     long press (0.6 s)             = back / cancel
  *          Buzzer:    1 short beep = success, 2 short beeps = error,
  *                     1 long beep = signal detected (Live RSSI, can be
  *                     switched off in the menu)
@@ -22,19 +22,21 @@
 #include "board_pins.h"
 #include "cc1101.h"
 #include "buzzer.h"
-#include "encoder.h"
+#include "input.h"
 #include <stdio.h>
 #include <stdlib.h>
 
 extern SPI_HandleTypeDef  hspi1;
 extern UART_HandleTypeDef huart2;
+extern ADC_HandleTypeDef  hadc1;    /* potentiometer: PC0 = ADC1_IN10 */
 
 /* ---- Radio / UI settings ------------------------------------------------- */
 #define CENTER_FREQ_HZ     433920000UL
 #define BAND_MIN_HZ        433050000UL   /* ISM band; CC1101 itself covers 387-464 MHz */
 #define BAND_MAX_HZ        434790000UL
 #define SCAN_STEP_HZ       100000UL
-#define EDIT_STEP_HZ       25000UL       /* one encoder detent in "Set frequency" */
+#define EDIT_STEP_HZ       25000UL       /* frequency resolution of the knob */
+#define EDIT_STEPS         ((int32_t)((BAND_MAX_HZ - BAND_MIN_HZ) / EDIT_STEP_HZ) + 1)
 #define LIVE_PERIOD_MS     100U
 #define ACTIVITY_DBM_X10   (-800)        /* -80.0 dBm */
 #define ALERT_HOLDOFF_MS   2000U         /* at most one detection alert per 2 s */
@@ -68,6 +70,8 @@ typedef enum
 
 static AppState state     = ST_MENU;
 static int32_t  menu_sel  = 0;
+static PotZone  menu_zone = POTZONE_INIT;
+static PotZone  freq_zone = POTZONE_INIT;
 static uint32_t cur_freq  = CENTER_FREQ_HZ;
 static uint32_t edit_freq = CENTER_FREQ_HZ;
 static int      radio_ok  = 0;
@@ -153,14 +157,14 @@ static void ui_show_menu(void)
     if (i == ITEM_ALERT) printf(": %s", alert_on ? "ON" : "OFF");
     printf("\r\n");
   }
-  printf("[rotate: move | press: select]\r\n");
+  printf("[turn knob: move | press: select]\r\n");
 }
 
 static void ui_show_set_freq(void)
 {
   printf("\rSet frequency: ");
   print_mhz(edit_freq);
-  printf("   [rotate: +/-25 kHz | press: apply | hold: cancel]   ");
+  printf("   [turn knob: tune | press: apply | hold: cancel]   ");
 }
 
 /* ==========================================================================
@@ -222,6 +226,8 @@ static CC1101_Status run_sweep(void)
     printf("\r\n");
 
     if (dbm > peak_dbm) { peak_dbm = dbm; peak_hz = f; }
+
+    Input_Update();   /* keep the button debouncer running during the scan */
   }
 
   if (st == CC1101_OK)
@@ -248,16 +254,16 @@ static void report(CC1101_Status st)
 /* ==========================================================================
  * State handlers
  * ========================================================================== */
-static void handle_menu(int32_t steps, Encoder_Button btn)
+static void handle_menu(Input_Button btn)
 {
-  if (steps != 0)
+  const int32_t sel = Input_PotZone(&menu_zone, ITEM_COUNT);
+  if (sel != menu_sel)
   {
-    menu_sel = (menu_sel + steps) % ITEM_COUNT;
-    if (menu_sel < 0) menu_sel += ITEM_COUNT;
+    menu_sel = sel;
     ui_show_menu();
   }
 
-  if (btn != ENC_BTN_SHORT) return;
+  if (btn != BTN_SHORT) return;
 
   switch ((MenuItem)menu_sel)
   {
@@ -276,7 +282,8 @@ static void handle_menu(int32_t steps, Encoder_Button btn)
       break;
 
     case ITEM_SET_FREQ:
-      edit_freq = cur_freq;
+      freq_zone.index = -1;   /* start from where the knob is now */
+      edit_freq = (uint32_t)(BAND_MIN_HZ + (uint32_t)Input_PotZone(&freq_zone, EDIT_STEPS) * EDIT_STEP_HZ);
       state = ST_SET_FREQ;
       printf("\r\n");
       ui_show_set_freq();
@@ -299,14 +306,14 @@ static void handle_menu(int32_t steps, Encoder_Button btn)
   }
 }
 
-static void handle_live(Encoder_Button btn)
+static void handle_live(Input_Button btn)
 {
   static uint32_t last = 0;
   static uint32_t last_alert = 0;
   static int      was_active = 0;
   const uint32_t now = HAL_GetTick();
 
-  if (btn != ENC_BTN_NONE)
+  if (btn != BTN_NONE)
   {
     was_active = 0;
     state = ST_MENU;
@@ -346,24 +353,22 @@ static void handle_live(Encoder_Button btn)
   printf("\r\n");
 }
 
-static void handle_set_freq(int32_t steps, Encoder_Button btn)
+static void handle_set_freq(Input_Button btn)
 {
-  if (steps != 0)
+  const uint32_t f = (uint32_t)(BAND_MIN_HZ + (uint32_t)Input_PotZone(&freq_zone, EDIT_STEPS) * EDIT_STEP_HZ);
+  if (f != edit_freq)
   {
-    int64_t f = (int64_t)edit_freq + (int64_t)steps * (int64_t)EDIT_STEP_HZ;
-    if (f < (int64_t)BAND_MIN_HZ) f = BAND_MIN_HZ;
-    if (f > (int64_t)BAND_MAX_HZ) f = BAND_MAX_HZ;
-    edit_freq = (uint32_t)f;
+    edit_freq = f;
     ui_show_set_freq();
   }
 
-  if (btn == ENC_BTN_LONG)              /* cancel, keep old frequency */
+  if (btn == BTN_LONG)              /* cancel, keep old frequency */
   {
     printf("\r\nCancelled.\r\n");
     state = ST_MENU;
     ui_show_menu();
   }
-  else if (btn == ENC_BTN_SHORT)        /* apply */
+  else if (btn == BTN_SHORT)            /* apply */
   {
     CC1101_Status st = CC1101_ERR_NOT_FOUND;
     if (radio_ok)
@@ -391,7 +396,8 @@ void App_Init(void)
 
   spi_bus_deselect_all();
   Buzzer_Init();
-  Encoder_Init();
+  Input_Init(&hadc1);
+  menu_sel = Input_PotZone(&menu_zone, ITEM_COUNT);
 
   printf("\r\n=== 433 MHz RF Signal Analyzer ===\r\n");
   printf("SYSCLK: %lu Hz\r\n", (unsigned long)SystemCoreClock);
@@ -403,15 +409,15 @@ void App_Init(void)
 void App_Loop(void)
 {
   Buzzer_Update();
+  Input_Update();
 
-  const int32_t        steps = Encoder_GetSteps();
-  const Encoder_Button btn   = Encoder_GetButton();
+  const Input_Button btn = Input_GetButton();
 
   switch (state)
   {
-    case ST_MENU:     handle_menu(steps, btn);     break;
+    case ST_MENU:     handle_menu(btn);            break;
     case ST_LIVE:     handle_live(btn);            break;
-    case ST_SET_FREQ: handle_set_freq(steps, btn); break;
+    case ST_SET_FREQ: handle_set_freq(btn);        break;
     default:          state = ST_MENU;             break;
   }
 }
