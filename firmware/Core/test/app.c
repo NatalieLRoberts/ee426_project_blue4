@@ -90,11 +90,25 @@ static CC1101_t radio =
 
 /* All three SPI devices share SCK/MOSI/MISO. A floating CS lets the TFT or
  * SD card answer on MISO and corrupt CC1101 reads, so deselect them all. */
+static void cs_output_high(GPIO_TypeDef *port, uint16_t pin)
+{
+  GPIO_InitTypeDef g = {0};
+  HAL_GPIO_WritePin(port, pin, GPIO_PIN_SET);   /* set level first: no glitch */
+  g.Pin   = pin;
+  g.Mode  = GPIO_MODE_OUTPUT_PP;
+  g.Pull  = GPIO_NOPULL;
+  g.Speed = GPIO_SPEED_FREQ_HIGH;
+  HAL_GPIO_Init(port, &g);
+}
+
+/* Also makes every CS an output, in case it was missed in CubeMX. */
 static void spi_bus_deselect_all(void)
 {
-  HAL_GPIO_WritePin(RF_CS_GPIO_Port,  RF_CS_Pin,  GPIO_PIN_SET);
-  HAL_GPIO_WritePin(TFT_CS_GPIO_Port, TFT_CS_Pin, GPIO_PIN_SET);
-  HAL_GPIO_WritePin(SD_CS_GPIO_Port,  SD_CS_Pin,  GPIO_PIN_SET);
+  __HAL_RCC_GPIOA_CLK_ENABLE();
+  __HAL_RCC_GPIOB_CLK_ENABLE();
+  cs_output_high(RF_CS_GPIO_Port,  RF_CS_Pin);
+  cs_output_high(TFT_CS_GPIO_Port, TFT_CS_Pin);
+  cs_output_high(SD_CS_GPIO_Port,  SD_CS_Pin);
 }
 
 /* ==========================================================================
@@ -317,17 +331,20 @@ static void handle_menu(Input_Button btn)
 
     case ITEM_ALERT:
       alert_on = !alert_on;
-      Buzzer_Success();
       ui_show_menu();
+      Buzzer_Success();
       break;
 
     case ITEM_RADIO_INFO:
+    {
       printf("\r\n");
       UI_Message("Checking radio...", TFT_YELLOW);
-      report(radio_start());
+      const CC1101_Status st = radio_start();
       ui_show_menu();
       if (!radio_ok) UI_Message("Radio not found - check wiring", TFT_RED);
+      report(st);              /* beep after drawing, so its length is right */
       break;
+    }
 
     default:
       break;
@@ -420,11 +437,62 @@ static void handle_set_freq(Input_Button btn)
     printf("\r\nTune ");
     print_mhz(edit_freq);
     printf(": %s\r\n", radio_ok ? status_str(st) : "radio not ready");
-    report(st);
     state = ST_MENU;
     ui_show_menu();
+    report(st);
   }
 }
+
+/* ==========================================================================
+ * TFT probe (TFT_PROBE 1 in tft.h): tries every controller and SPI speed.
+ * Watch the screen: the step that fills it with colour and readable text is
+ * the right setting. Each step also beeps its number and prints to serial.
+ * ========================================================================== */
+#if TFT_PROBE
+static void tft_probe(void)
+{
+  static const struct
+  {
+    uint8_t     ctrl;
+    uint8_t     fast;
+    uint16_t    colour;
+    const char *colour_name;
+  } steps[] =
+  {
+    { TFT_ST7796S, 0, TFT_RED,    "RED"     },
+    { TFT_ILI9488, 0, TFT_GREEN,  "GREEN"   },
+    { TFT_ILI9486, 0, TFT_BLUE,   "BLUE"    },
+    { TFT_ST7796S, 1, TFT_YELLOW, "YELLOW"  },
+    { TFT_ILI9488, 1, TFT_CYAN,   "CYAN"    },
+    { TFT_ILI9486, 1, 0xF81FU,    "MAGENTA" },
+  };
+  const uint32_t n = sizeof(steps) / sizeof(steps[0]);
+
+  printf("\r\n=== TFT PROBE: watch the screen ===\r\n");
+  for (uint32_t i = 0; i < n; i++)
+  {
+    const char *name = TFT_ControllerName(steps[i].ctrl);
+    const char *spd  = steps[i].fast ? "FAST" : "SLOW";
+
+    printf("Step %lu/%lu: %s, SPI %s -> screen should turn %s with text\r\n",
+           (unsigned long)(i + 1), (unsigned long)n, name, spd, steps[i].colour_name);
+
+    TFT_InitController(steps[i].ctrl, steps[i].fast);
+    TFT_FillScreen(steps[i].colour);
+    TFT_Printf(20, 40,  TFT_BLACK, steps[i].colour, 4, "STEP %lu", (unsigned long)(i + 1));
+    TFT_Printf(20, 100, TFT_BLACK, steps[i].colour, 3, "%s  SPI %s", name, spd);
+
+    Buzzer_Beep((uint8_t)(i + 1));          /* beeps = step number */
+    const uint32_t t0 = HAL_GetTick();
+    while ((HAL_GetTick() - t0) < 5000U) Buzzer_Update();
+  }
+  printf("=== Probe done. In tft.h set TFT_CONTROLLER and TFT_SPI_FAST to the\r\n"
+         "    step that showed colour + text, and set TFT_PROBE back to 0. ===\r\n\r\n");
+
+  TFT_Init();     /* continue with the configured controller */
+  UI_Init();
+}
+#endif
 
 /* ==========================================================================
  * Public
@@ -442,9 +510,14 @@ void App_Init(void)
   printf("\r\n=== 433 MHz RF Signal Analyzer ===\r\n");
   printf("SYSCLK: %lu Hz\r\n", (unsigned long)SystemCoreClock);
 
-  report(radio_start());   /* 1 beep = radio OK, 2 beeps = radio error */
+#if TFT_PROBE
+  tft_probe();
+#endif
+
+  const CC1101_Status st = radio_start();
   ui_show_menu();
   if (!radio_ok) UI_Message("Radio not found - check wiring", TFT_RED);
+  report(st);               /* 1 beep = radio OK, 2 beeps = radio error */
 }
 
 void App_Loop(void)

@@ -13,7 +13,8 @@
  *          unconnected, so the driver never reads from the display.
  *
  *          If the picture is wrong, change only these settings:
- *            stays white / garbage  -> try another TFT_CONTROLLER
+ *            stays white / garbage  -> set TFT_PROBE 1 to find the right
+ *                                      controller, or try another TFT_CONTROLLER
  *            colours inverted       -> TFT_INVERT 1 (or 0)
  *            red and blue swapped   -> TFT_BGR 0 (or 1)
  *            mirrored / upside down -> TFT_ROTATION 0..3
@@ -29,6 +30,15 @@
 
 #ifndef TFT_CONTROLLER
 #define TFT_CONTROLLER  TFT_ST7796S
+#endif
+
+#ifndef TFT_PROBE         /* 1 = at start-up, try every controller and SPI speed,
+                             each with its own screen colour (see app.c) */
+#define TFT_PROBE       1   /* ON for this test: set back to 0 afterwards */
+#endif
+
+#ifndef TFT_SPI_FAST      /* 1 = 8 MHz SPI for the TFT, 0 = CubeMX speed (4 MHz) */
+#define TFT_SPI_FAST    1
 #endif
 
 #ifndef TFT_ROTATION      /* 1 = landscape 480x320 (default), 3 = landscape flipped,
@@ -65,7 +75,10 @@
 #define TFT_CHAR_W(scale)  (6U * (scale))
 #define TFT_CHAR_H(scale)  (8U * (scale))
 
-void     TFT_Init(void);
+void        TFT_Init(void);                                  /* uses TFT_CONTROLLER */
+void        TFT_InitController(uint8_t ctrl, uint8_t fast_spi);
+uint8_t     TFT_Controller(void);
+const char *TFT_ControllerName(uint8_t ctrl);
 uint16_t TFT_Width(void);
 uint16_t TFT_Height(void);
 

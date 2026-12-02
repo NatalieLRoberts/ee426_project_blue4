@@ -16,23 +16,14 @@
 extern SPI_HandleTypeDef hspi1;
 
 /* Faster SPI clock for TFT transfers only (APB2 / 2 = 8 MHz at a 16 MHz
- * clock). TFT_SPI_FAST 0 keeps the CubeMX SPI1 prescaler for the TFT too.
- * Note: SPI_BAUDRATEPRESCALER_2 is 0 in the HAL, so it can't be its own
- * on/off switch. */
-#ifndef TFT_SPI_FAST
-#define TFT_SPI_FAST        1
-#endif
+ * clock), used when TFT_SPI_FAST is 1 (tft.h). */
 #ifndef TFT_SPI_PRESCALER
 #define TFT_SPI_PRESCALER   SPI_BAUDRATEPRESCALER_2
 #endif
 
 #define TFT_SPI_TIMEOUT_MS  100U
 
-#if TFT_CONTROLLER == TFT_ILI9488
-  #define BYTES_PER_PIXEL   3U    /* ILI9488 SPI mode cannot do 16-bit colour */
-#else
-  #define BYTES_PER_PIXEL   2U
-#endif
+#define MAX_BYTES_PER_PIXEL  3U  /* ILI9488 in SPI mode cannot do 16-bit colour */
 
 /* MADCTL bits */
 #define MADCTL_MY   0x80U
@@ -42,6 +33,9 @@ extern SPI_HandleTypeDef hspi1;
 
 static uint16_t tft_w = 480;
 static uint16_t tft_h = 320;
+static uint8_t  tft_ctrl = TFT_CONTROLLER;
+static uint8_t  tft_bpp  = 2;          /* bytes per pixel on the wire */
+static uint8_t  tft_fast = TFT_SPI_FAST;
 
 /* ==========================================================================
  * Controller start-up sequences
@@ -54,8 +48,7 @@ typedef struct
   uint16_t delay_ms;
 } TFT_InitCmd;
 
-#if TFT_CONTROLLER == TFT_ST7796S
-static const TFT_InitCmd init_seq[] =
+static const TFT_InitCmd seq_st7796s[] =
 {
   { 0x01, 0,  {0},                                    120 }, /* software reset  */
   { 0x11, 0,  {0},                                    120 }, /* sleep out       */
@@ -75,8 +68,7 @@ static const TFT_InitCmd init_seq[] =
   { 0xF0, 1,  {0x3C},                                   0 },
   { 0xF0, 1,  {0x69},                                 120 },
 };
-#elif TFT_CONTROLLER == TFT_ILI9488
-static const TFT_InitCmd init_seq[] =
+static const TFT_InitCmd seq_ili9488[] =
 {
   { 0x01, 0,  {0},                                    120 },
   { 0xE0, 15, {0x00, 0x03, 0x09, 0x08, 0x16, 0x0A, 0x3F, 0x78,
@@ -95,8 +87,7 @@ static const TFT_InitCmd init_seq[] =
   { 0xF7, 4,  {0xA9, 0x51, 0x2C, 0x82},                 0 },
   { 0x11, 0,  {0},                                    120 },
 };
-#elif TFT_CONTROLLER == TFT_ILI9486
-static const TFT_InitCmd init_seq[] =
+static const TFT_InitCmd seq_ili9486[] =
 {
   { 0x01, 0,  {0},                                    120 },
   { 0x11, 0,  {0},                                    120 },
@@ -110,9 +101,8 @@ static const TFT_InitCmd init_seq[] =
   { 0xE1, 15, {0x0F, 0x32, 0x2E, 0x0B, 0x0D, 0x05, 0x47, 0x75,
                0x37, 0x06, 0x10, 0x03, 0x24, 0x20, 0x00}, 0 },
 };
-#else
-#error "Unknown TFT_CONTROLLER"
-#endif
+
+#define SEQ_LEN(a)  (sizeof(a) / sizeof((a)[0]))
 
 /* ==========================================================================
  * 5x7 font, ASCII 0x20..0x7E. One byte per column, bit 0 = top row,
@@ -157,27 +147,27 @@ static const uint8_t font5x7[95][5] =
 /* ==========================================================================
  * Bus access
  * ========================================================================== */
-#if TFT_SPI_FAST
 static uint32_t saved_br;
-#endif
 
 static void bus_begin(void)
 {
-#if TFT_SPI_FAST
-  saved_br = hspi1.Instance->CR1 & SPI_CR1_BR;
-  __HAL_SPI_DISABLE(&hspi1);
-  MODIFY_REG(hspi1.Instance->CR1, SPI_CR1_BR, TFT_SPI_PRESCALER);
-#endif
+  if (tft_fast)
+  {
+    saved_br = hspi1.Instance->CR1 & SPI_CR1_BR;
+    __HAL_SPI_DISABLE(&hspi1);
+    MODIFY_REG(hspi1.Instance->CR1, SPI_CR1_BR, TFT_SPI_PRESCALER);
+  }
   HAL_GPIO_WritePin(TFT_CS_GPIO_Port, TFT_CS_Pin, GPIO_PIN_RESET);
 }
 
 static void bus_end(void)
 {
   HAL_GPIO_WritePin(TFT_CS_GPIO_Port, TFT_CS_Pin, GPIO_PIN_SET);
-#if TFT_SPI_FAST
-  __HAL_SPI_DISABLE(&hspi1);
-  MODIFY_REG(hspi1.Instance->CR1, SPI_CR1_BR, saved_br);
-#endif
+  if (tft_fast)
+  {
+    __HAL_SPI_DISABLE(&hspi1);
+    MODIFY_REG(hspi1.Instance->CR1, SPI_CR1_BR, saved_br);
+  }
 }
 
 static inline void dc_command(void) { HAL_GPIO_WritePin(TFT_DC_GPIO_Port, TFT_DC_Pin, GPIO_PIN_RESET); }
@@ -220,15 +210,52 @@ static void open_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
 
 static inline uint8_t *put_pixel(uint8_t *p, uint16_t c)
 {
-#if BYTES_PER_PIXEL == 3
-  *p++ = (uint8_t)((c >> 8) & 0xF8U);
-  *p++ = (uint8_t)((c >> 3) & 0xFCU);
-  *p++ = (uint8_t)((c << 3) & 0xF8U);
-#else
-  *p++ = (uint8_t)(c >> 8);
-  *p++ = (uint8_t)c;
-#endif
+  if (tft_bpp == 3U)
+  {
+    *p++ = (uint8_t)((c >> 8) & 0xF8U);
+    *p++ = (uint8_t)((c >> 3) & 0xFCU);
+    *p++ = (uint8_t)((c << 3) & 0xF8U);
+  }
+  else
+  {
+    *p++ = (uint8_t)(c >> 8);
+    *p++ = (uint8_t)c;
+  }
   return p;
+}
+
+/* Makes CS, DC and RST push-pull outputs even if CubeMX did not, so the
+ * display can never be left with floating control lines. CS starts high. */
+static void tft_gpio_init(void)
+{
+  GPIO_InitTypeDef g = {0};
+
+  __HAL_RCC_GPIOA_CLK_ENABLE();
+  __HAL_RCC_GPIOB_CLK_ENABLE();
+  __HAL_RCC_GPIOC_CLK_ENABLE();
+
+  HAL_GPIO_WritePin(TFT_CS_GPIO_Port,  TFT_CS_Pin,  GPIO_PIN_SET);
+  HAL_GPIO_WritePin(TFT_DC_GPIO_Port,  TFT_DC_Pin,  GPIO_PIN_SET);
+  HAL_GPIO_WritePin(TFT_RST_GPIO_Port, TFT_RST_Pin, GPIO_PIN_SET);
+
+  g.Mode  = GPIO_MODE_OUTPUT_PP;
+  g.Pull  = GPIO_NOPULL;
+  g.Speed = GPIO_SPEED_FREQ_HIGH;
+
+  g.Pin = TFT_CS_Pin;  HAL_GPIO_Init(TFT_CS_GPIO_Port,  &g);
+  g.Pin = TFT_DC_Pin;  HAL_GPIO_Init(TFT_DC_GPIO_Port,  &g);
+  g.Pin = TFT_RST_Pin; HAL_GPIO_Init(TFT_RST_GPIO_Port, &g);
+}
+
+const char *TFT_ControllerName(uint8_t ctrl)
+{
+  switch (ctrl)
+  {
+    case TFT_ST7796S: return "ST7796S";
+    case TFT_ILI9488: return "ILI9488";
+    case TFT_ILI9486: return "ILI9486";
+    default:          return "unknown";
+  }
 }
 
 /* ==========================================================================
@@ -236,7 +263,25 @@ static inline uint8_t *put_pixel(uint8_t *p, uint16_t c)
  * ========================================================================== */
 void TFT_Init(void)
 {
-  HAL_GPIO_WritePin(TFT_CS_GPIO_Port, TFT_CS_Pin, GPIO_PIN_SET);
+  TFT_InitController(TFT_CONTROLLER, TFT_SPI_FAST);
+}
+
+void TFT_InitController(uint8_t ctrl, uint8_t fast_spi)
+{
+  const TFT_InitCmd *seq;
+  uint32_t           len;
+
+  switch (ctrl)
+  {
+    case TFT_ILI9488: seq = seq_ili9488; len = SEQ_LEN(seq_ili9488); tft_bpp = 3; break;
+    case TFT_ILI9486: seq = seq_ili9486; len = SEQ_LEN(seq_ili9486); tft_bpp = 2; break;
+    default:          ctrl = TFT_ST7796S;
+                      seq = seq_st7796s; len = SEQ_LEN(seq_st7796s); tft_bpp = 2; break;
+  }
+  tft_ctrl = ctrl;
+  tft_fast = fast_spi ? 1U : 0U;
+
+  tft_gpio_init();
 
   /* Hardware reset */
   HAL_GPIO_WritePin(TFT_RST_GPIO_Port, TFT_RST_Pin, GPIO_PIN_SET);
@@ -246,10 +291,10 @@ void TFT_Init(void)
   HAL_GPIO_WritePin(TFT_RST_GPIO_Port, TFT_RST_Pin, GPIO_PIN_SET);
   HAL_Delay(150);
 
-  for (uint32_t i = 0; i < sizeof(init_seq) / sizeof(init_seq[0]); i++)
+  for (uint32_t i = 0; i < len; i++)
   {
-    write_command(init_seq[i].cmd, init_seq[i].data, init_seq[i].len);
-    if (init_seq[i].delay_ms) HAL_Delay(init_seq[i].delay_ms);
+    write_command(seq[i].cmd, seq[i].data, seq[i].len);
+    if (seq[i].delay_ms) HAL_Delay(seq[i].delay_ms);
   }
 
   /* Orientation */
@@ -281,6 +326,7 @@ void TFT_Init(void)
   TFT_FillScreen(TFT_BLACK);
 }
 
+uint8_t  TFT_Controller(void) { return tft_ctrl; }
 uint16_t TFT_Width(void)  { return tft_w; }
 uint16_t TFT_Height(void) { return tft_h; }
 
@@ -293,7 +339,7 @@ void TFT_FillRect(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color)
   if ((y + h) > (int16_t)tft_h) h = (int16_t)((int16_t)tft_h - y);
   if ((w <= 0) || (h <= 0)) return;
 
-  static uint8_t line[128U * BYTES_PER_PIXEL];
+  static uint8_t line[128U * MAX_BYTES_PER_PIXEL];
   uint8_t *p = line;
   for (uint32_t i = 0; i < 128U; i++) p = put_pixel(p, color);
 
@@ -302,7 +348,7 @@ void TFT_FillRect(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color)
   while (remaining > 0U)
   {
     const uint32_t n = (remaining > 128U) ? 128U : remaining;
-    spi_send(line, (uint16_t)(n * BYTES_PER_PIXEL));
+    spi_send(line, (uint16_t)(n * tft_bpp));
     remaining -= n;
   }
   bus_end();
@@ -337,7 +383,7 @@ void TFT_DrawChar(int16_t x, int16_t y, char c, uint16_t fg, uint16_t bg, uint8_
   if ((c < 0x20) || (c > 0x7E)) c = '?';
   const uint8_t *glyph = font5x7[(uint8_t)c - 0x20U];
 
-  static uint8_t buf[24U * 32U * BYTES_PER_PIXEL];   /* largest cell: scale 4 */
+  static uint8_t buf[24U * 32U * MAX_BYTES_PER_PIXEL];   /* largest cell: scale 4 */
   uint8_t *p = buf;
 
   for (int16_t row = 0; row < ch; row++)
