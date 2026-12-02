@@ -34,7 +34,7 @@
 
 #ifndef TFT_PROBE         /* 1 = at start-up, try every controller and SPI speed,
                              each with its own screen colour (see app.c) */
-#define TFT_PROBE       1   /* ON for this test: set back to 0 afterwards */
+#define TFT_PROBE       0
 #endif
 
 #ifndef TFT_SPI_FAST      /* 1 = 8 MHz SPI for the TFT, 0 = CubeMX speed (4 MHz) */
@@ -79,6 +79,8 @@ void        TFT_Init(void);                                  /* uses TFT_CONTROL
 void        TFT_InitController(uint8_t ctrl, uint8_t fast_spi);
 uint8_t     TFT_Controller(void);
 const char *TFT_ControllerName(uint8_t ctrl);
+uint32_t    TFT_SpiErrors(void);       /* failed SPI transfers since start-up */
+uint32_t    TFT_LastSpiStatus(void);   /* 1 = HAL_ERROR, 2 = HAL_BUSY, 3 = HAL_TIMEOUT */
 uint16_t TFT_Width(void);
 uint16_t TFT_Height(void);
 

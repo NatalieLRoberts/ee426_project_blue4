@@ -245,7 +245,8 @@ CC1101_Status CC1101_Reset(CC1101_t *dev)
   st = xfer(dev, CC1101_SRES, NULL);
   if (st == CC1101_OK)
   {
-    st = wait_miso_low(dev);   /* MISO goes low again when reset completes */
+    delay_us(100);             /* let SO go high before polling it, so the */
+    st = wait_miso_low(dev);   /* wait really covers the whole reset        */
   }
 
   cs_high(dev);
@@ -296,20 +297,39 @@ CC1101_Status CC1101_Init(CC1101_t *dev, CC1101_Info *info)
   }
 
   /* Write the profile, then read every register back. A mismatch here
-   * points at SPI mode/speed or signal-integrity problems. */
-  for (uint32_t i = 0; i < PROFILE_LEN; i++)
+   * points at SPI mode/speed, wiring or signal-integrity problems.
+   * One retry covers a write that landed while the chip was still busy. */
+  for (int attempt = 0; attempt < 2; attempt++)
   {
-    st = CC1101_WriteReg(dev, cc1101_profile_ook_433[i].addr,
-                              cc1101_profile_ook_433[i].value);
-    if (st != CC1101_OK) return st;
-  }
+    int bad = 0;
 
-  for (uint32_t i = 0; i < PROFILE_LEN; i++)
-  {
-    uint8_t rb;
-    st = CC1101_ReadReg(dev, cc1101_profile_ook_433[i].addr, &rb);
-    if (st != CC1101_OK) return st;
-    if (rb != cc1101_profile_ook_433[i].value) return CC1101_ERR_VERIFY;
+    for (uint32_t i = 0; i < PROFILE_LEN; i++)
+    {
+      st = CC1101_WriteReg(dev, cc1101_profile_ook_433[i].addr,
+                                cc1101_profile_ook_433[i].value);
+      if (st != CC1101_OK) return st;
+    }
+
+    for (uint32_t i = 0; i < PROFILE_LEN; i++)
+    {
+      uint8_t rb;
+      st = CC1101_ReadReg(dev, cc1101_profile_ook_433[i].addr, &rb);
+      if (st != CC1101_OK) return st;
+      if (rb != cc1101_profile_ook_433[i].value)
+      {
+        if (info != NULL)
+        {
+          info->bad_addr  = cc1101_profile_ook_433[i].addr;
+          info->bad_wrote = cc1101_profile_ook_433[i].value;
+          info->bad_read  = rb;
+        }
+        bad = 1;
+        break;
+      }
+    }
+
+    if (!bad) break;
+    if (attempt == 1) return CC1101_ERR_VERIFY;
   }
 
   dev->freq_hz = 433920000UL;

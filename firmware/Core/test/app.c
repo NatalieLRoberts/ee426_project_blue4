@@ -200,7 +200,7 @@ static void ui_radio_not_ready(void)
  * ========================================================================== */
 static CC1101_Status radio_start(void)
 {
-  CC1101_Info info = { 0xFF, 0xFF };
+  CC1101_Info info = { 0xFF, 0xFF, 0, 0, 0 };
   CC1101_Status st = CC1101_Init(&radio, &info);
 
   printf("PARTNUM: 0x%02X (expect 0x00)  VERSION: 0x%02X (expect 0x14)\r\n",
@@ -219,6 +219,9 @@ static CC1101_Status radio_start(void)
   else
   {
     printf("CC1101 FAILED: %s\r\n", status_str(st));
+    if (st == CC1101_ERR_VERIFY)
+      printf("  register 0x%02X: wrote 0x%02X, read back 0x%02X\r\n",
+             info.bad_addr, info.bad_wrote, info.bad_read);
     UI_Message("Radio FAILED - see serial log", TFT_RED);
     printf("Check: 3V3, GND, RF_CS=PB6, SCK=PA5, MISO=PA6, MOSI=PA7, SPI mode 0,\r\n"
            "       and that TFT_CS (PB7) / SD_CS (PB9) are high.\r\n");
@@ -297,7 +300,8 @@ static void handle_menu(Input_Button btn)
   {
     const int32_t old = menu_sel;
     menu_sel = sel;
-    printf("Menu: %s\r\n", menu_labels[menu_sel]);
+    printf("Menu: %s   [TFT SPI errors: %lu]\r\n", menu_labels[menu_sel],
+           (unsigned long)TFT_SpiErrors());
     UI_MenuMove(menu_labels, old, menu_sel, ITEM_ALERT, alert_on);
   }
 
@@ -508,7 +512,9 @@ void App_Init(void)
   UI_Init();                /* TFT start-up, about 0.5 s */
 
   printf("\r\n=== 433 MHz RF Signal Analyzer ===\r\n");
-  printf("SYSCLK: %lu Hz\r\n", (unsigned long)SystemCoreClock);
+  printf("SYSCLK: %lu Hz   SPI1 prescaler bits: %lu (0=/2, 1=/4, 2=/8)\r\n",
+         (unsigned long)SystemCoreClock,
+         (unsigned long)((hspi1.Instance->CR1 & SPI_CR1_BR) >> SPI_CR1_BR_Pos));
 
 #if TFT_PROBE
   tft_probe();
@@ -518,6 +524,9 @@ void App_Init(void)
   ui_show_menu();
   if (!radio_ok) UI_Message("Radio not found - check wiring", TFT_RED);
   report(st);               /* 1 beep = radio OK, 2 beeps = radio error */
+  printf("[TFT] controller %s, SPI errors so far: %lu (last status %lu)\r\n",
+         TFT_ControllerName(TFT_Controller()), (unsigned long)TFT_SpiErrors(),
+         (unsigned long)TFT_LastSpiStatus());
 }
 
 void App_Loop(void)

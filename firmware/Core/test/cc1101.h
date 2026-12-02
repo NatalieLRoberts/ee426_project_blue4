@@ -51,6 +51,9 @@ typedef struct
 {
   uint8_t partnum;   /* expected 0x00                       */
   uint8_t version;   /* typically 0x14 (0x04 on old silicon) */
+  uint8_t bad_addr;  /* on CC1101_ERR_VERIFY: register that failed */
+  uint8_t bad_wrote; /*   value written                            */
+  uint8_t bad_read;  /*   value read back                          */
 } CC1101_Info;
 
 /* ---- Bring-up ------------------------------------------------------------ */

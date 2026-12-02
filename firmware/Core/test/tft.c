@@ -173,10 +173,21 @@ static void bus_end(void)
 static inline void dc_command(void) { HAL_GPIO_WritePin(TFT_DC_GPIO_Port, TFT_DC_Pin, GPIO_PIN_RESET); }
 static inline void dc_data(void)    { HAL_GPIO_WritePin(TFT_DC_GPIO_Port, TFT_DC_Pin, GPIO_PIN_SET); }
 
+static uint32_t tft_spi_errors;
+static uint32_t tft_last_status;
+
 static void spi_send(const uint8_t *buf, uint16_t len)
 {
-  HAL_SPI_Transmit(&hspi1, (uint8_t *)buf, len, TFT_SPI_TIMEOUT_MS);
+  const HAL_StatusTypeDef st = HAL_SPI_Transmit(&hspi1, (uint8_t *)buf, len, TFT_SPI_TIMEOUT_MS);
+  if (st != HAL_OK)
+  {
+    tft_spi_errors++;
+    tft_last_status = (uint32_t)st;
+  }
 }
+
+uint32_t TFT_SpiErrors(void)     { return tft_spi_errors; }
+uint32_t TFT_LastSpiStatus(void) { return tft_last_status; }
 
 static void write_command(uint8_t cmd, const uint8_t *data, uint8_t len)
 {
