@@ -3,9 +3,8 @@
  * @brief   Application: menu driven by a potentiometer + select button, buzzer feedback,
  *          CC1101 live RSSI / band scan / frequency selection.
  *
- *          UI output currently goes to the ST-LINK virtual COM port
- *          (USART2, 115200). In Phase 3 replace the ui_* functions with
- *          TFT drawing; the state machine stays the same.
+ *          Output: the 3.5" TFT (ui.c) and, for debugging, the ST-LINK
+ *          virtual COM port (USART2, 115200).
  *
  *          Controls:  potentiometer = choose menu item / frequency
  *                     short press (B1 or PC2 button) = select / confirm
@@ -23,6 +22,8 @@
 #include "cc1101.h"
 #include "buzzer.h"
 #include "input.h"
+#include "ui.h"
+#include "tft.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -65,7 +66,8 @@ typedef enum
 {
   ST_MENU = 0,
   ST_LIVE,
-  ST_SET_FREQ
+  ST_SET_FREQ,
+  ST_SCAN_RESULT
 } AppState;
 
 static AppState state     = ST_MENU;
@@ -158,6 +160,9 @@ static void ui_show_menu(void)
     printf("\r\n");
   }
   printf("[turn knob: move | press: select]\r\n");
+
+  UI_Header(radio_ok, cur_freq, alert_on);
+  UI_Menu(menu_labels, ITEM_COUNT, menu_sel, ITEM_ALERT, alert_on);
 }
 
 static void ui_show_set_freq(void)
@@ -165,6 +170,15 @@ static void ui_show_set_freq(void)
   printf("\rSet frequency: ");
   print_mhz(edit_freq);
   printf("   [turn knob: tune | press: apply | hold: cancel]   ");
+
+  UI_SetFreqUpdate(edit_freq);
+}
+
+static void ui_radio_not_ready(void)
+{
+  printf("Radio not ready.\r\n");
+  UI_Message("Radio not ready - check wiring", TFT_RED);
+  Buzzer_Error();
 }
 
 /* ==========================================================================
@@ -191,6 +205,7 @@ static CC1101_Status radio_start(void)
   else
   {
     printf("CC1101 FAILED: %s\r\n", status_str(st));
+    UI_Message("Radio FAILED - see serial log", TFT_RED);
     printf("Check: 3V3, GND, RF_CS=PB6, SCK=PA5, MISO=PA6, MOSI=PA7, SPI mode 0,\r\n"
            "       and that TFT_CS (PB7) / SD_CS (PB9) are high.\r\n");
   }
@@ -209,13 +224,18 @@ static CC1101_Status run_sweep(void)
   print_mhz(BAND_MAX_HZ);
   printf(" ---\r\n");
 
-  for (uint32_t f = BAND_MIN_HZ; f <= BAND_MAX_HZ; f += SCAN_STEP_HZ)
+  const int32_t n_points = (int32_t)((BAND_MAX_HZ - BAND_MIN_HZ) / SCAN_STEP_HZ) + 1;
+  int32_t i = 0, peak_i = 0;
+  UI_ScanBegin(BAND_MIN_HZ, BAND_MAX_HZ, n_points);
+
+  for (uint32_t f = BAND_MIN_HZ; f <= BAND_MAX_HZ; f += SCAN_STEP_HZ, i++)
   {
     int16_t dbm;
     st = CC1101_MeasureAt(&radio, f, &dbm);
     if (st != CC1101_OK)
     {
       printf("Measure failed at %lu Hz: %s\r\n", (unsigned long)f, status_str(st));
+      UI_Message("Scan failed - radio error", TFT_RED);
       break;
     }
     print_mhz(f);
@@ -225,7 +245,8 @@ static CC1101_Status run_sweep(void)
     print_bar(dbm);
     printf("\r\n");
 
-    if (dbm > peak_dbm) { peak_dbm = dbm; peak_hz = f; }
+    UI_ScanBar(i, dbm);
+    if (dbm > peak_dbm) { peak_dbm = dbm; peak_hz = f; peak_i = i; }
 
     Input_Update();   /* keep the button debouncer running during the scan */
   }
@@ -237,6 +258,7 @@ static CC1101_Status run_sweep(void)
     printf(" at ");
     print_dbm(peak_dbm);
     printf("\r\n");
+    UI_ScanDone(peak_i, peak_hz, peak_dbm);
   }
 
   /* Return to the selected frequency. */
@@ -259,8 +281,10 @@ static void handle_menu(Input_Button btn)
   const int32_t sel = Input_PotZone(&menu_zone, ITEM_COUNT);
   if (sel != menu_sel)
   {
+    const int32_t old = menu_sel;
     menu_sel = sel;
-    ui_show_menu();
+    printf("Menu: %s\r\n", menu_labels[menu_sel]);
+    UI_MenuMove(menu_labels, old, menu_sel, ITEM_ALERT, alert_on);
   }
 
   if (btn != BTN_SHORT) return;
@@ -268,17 +292,18 @@ static void handle_menu(Input_Button btn)
   switch ((MenuItem)menu_sel)
   {
     case ITEM_LIVE:
-      if (!radio_ok) { printf("Radio not ready.\r\n"); Buzzer_Error(); break; }
+      if (!radio_ok) { ui_radio_not_ready(); break; }
       printf("\r\n--- Live RSSI at ");
       print_mhz(cur_freq);
       printf("  [press or hold: back] ---\r\n");
+      UI_LiveBegin(cur_freq);
       state = ST_LIVE;
       break;
 
     case ITEM_SCAN:
-      if (!radio_ok) { printf("Radio not ready.\r\n"); Buzzer_Error(); break; }
+      if (!radio_ok) { ui_radio_not_ready(); break; }
       report(run_sweep());
-      ui_show_menu();
+      state = ST_SCAN_RESULT;   /* keep the graph on screen until a press */
       break;
 
     case ITEM_SET_FREQ:
@@ -286,6 +311,7 @@ static void handle_menu(Input_Button btn)
       edit_freq = (uint32_t)(BAND_MIN_HZ + (uint32_t)Input_PotZone(&freq_zone, EDIT_STEPS) * EDIT_STEP_HZ);
       state = ST_SET_FREQ;
       printf("\r\n");
+      UI_SetFreqBegin(BAND_MIN_HZ, (uint32_t)(BAND_MIN_HZ + (uint32_t)(EDIT_STEPS - 1) * EDIT_STEP_HZ));
       ui_show_set_freq();
       break;
 
@@ -297,8 +323,10 @@ static void handle_menu(Input_Button btn)
 
     case ITEM_RADIO_INFO:
       printf("\r\n");
+      UI_Message("Checking radio...", TFT_YELLOW);
       report(radio_start());
       ui_show_menu();
+      if (!radio_ok) UI_Message("Radio not found - check wiring", TFT_RED);
       break;
 
     default:
@@ -351,6 +379,17 @@ static void handle_live(Input_Button btn)
   print_bar(dbm);
   if (active) printf(" ACTIVITY");
   printf("\r\n");
+
+  UI_LiveUpdate(dbm, active);
+}
+
+static void handle_scan_result(Input_Button btn)
+{
+  if (btn != BTN_NONE)
+  {
+    state = ST_MENU;
+    ui_show_menu();
+  }
 }
 
 static void handle_set_freq(Input_Button btn)
@@ -398,12 +437,14 @@ void App_Init(void)
   Buzzer_Init();
   Input_Init(&hadc1);
   menu_sel = Input_PotZone(&menu_zone, ITEM_COUNT);
+  UI_Init();                /* TFT start-up, about 0.5 s */
 
   printf("\r\n=== 433 MHz RF Signal Analyzer ===\r\n");
   printf("SYSCLK: %lu Hz\r\n", (unsigned long)SystemCoreClock);
 
   report(radio_start());   /* 1 beep = radio OK, 2 beeps = radio error */
   ui_show_menu();
+  if (!radio_ok) UI_Message("Radio not found - check wiring", TFT_RED);
 }
 
 void App_Loop(void)
@@ -418,6 +459,7 @@ void App_Loop(void)
     case ST_MENU:     handle_menu(btn);            break;
     case ST_LIVE:     handle_live(btn);            break;
     case ST_SET_FREQ: handle_set_freq(btn);        break;
+    case ST_SCAN_RESULT: handle_scan_result(btn);  break;
     default:          state = ST_MENU;             break;
   }
 }
